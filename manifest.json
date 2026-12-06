@@ -1,0 +1,14 @@
+{
+  "name": "Mes Médias",
+  "short_name": "Mes Médias",
+  "lang": "fr",
+  "start_url": "./index.html?ouvrir=1",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f0b13f",
+  "theme_color": "#f0b13f",
+  "icons": [
+    { "src": "logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "logo.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
