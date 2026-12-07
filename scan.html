@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>Scanner - Mes Médias</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="logo.png">
+<style>
+html,body{height:100%}
+body{margin:0;background:#000;color:#fff;font:17px/1.4 system-ui,sans-serif}
+.viseur{position:relative;overflow:hidden;border-radius:12px;background:#000}
+.viseur video{display:block;width:100%;height:100%;object-fit:cover}
+#cadre{position:absolute;left:8%;right:8%;top:50%;height:34%;transform:translateY(-50%);border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 2000px #0008;pointer-events:none}
+#cadre::after{content:"";position:absolute;left:4%;right:4%;top:50%;height:2px;background:#ff4b3e}
+#cadre.ok{border-color:#35d07f}#cadre.ok::after{background:#35d07f}
+.viseur{position:fixed;inset:0;border-radius:0}
+#cadre{top:40%;height:26vh;max-height:260px}
+.bas{position:fixed;left:0;right:0;bottom:0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));text-align:center;background:linear-gradient(transparent,#000c 25%)}
+.bas p{margin:20px 0 12px}
+.bas b{font-size:22px;display:block}
+.bas div{display:flex;gap:10px;flex-wrap:wrap}
+button{flex:1;font:inherit;padding:14px 10px;border-radius:12px;border:1px solid #fff8;background:#0008;color:#fff}
+button.p{background:#f0b13f;border-color:#f0b13f;color:#1b2530;font-weight:700;flex-basis:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="viseur"><video id="video" autoplay playsinline muted></video><div id="cadre"></div></div>
+<div class="bas">
+<p id="info" role="status">Ouverture de la caméra…</p>
+<div>
+<button class="p" id="oui" hidden>Valider ce code</button>
+<button id="non" hidden>Rescanner</button>
+<button id="lampe" hidden>Lampe</button>
+<button id="annuler">Annuler</button>
+</div>
+</div>
+<script>
+let lecteur = null, flux = null, trouve = '', tour = 0;
+const $ = function (i) { return document.getElementById(i); };
+function codeValide(c) {
+  if (!/^(\d{8}|\d{12}|\d{13})$/.test(c)) return false;
+  let s = 0;
+  const p = ('0000000000000' + c).slice(-13);
+  for (let i = 0; i < 12; i++) s += +p[i] * (i % 2 ? 3 : 1);
+  return (10 - s % 10) % 10 === +p[12];
+}
+async function chargerLecteur() {
+  if (lecteur) return lecteur;
+  if ('BarcodeDetector' in window) {
+    try {
+      const f = await BarcodeDetector.getSupportedFormats(), voulu = ['ean_13', 'ean_8', 'upc_a'].filter(function (x) { return f.indexOf(x) >= 0; });
+      if (voulu.indexOf('ean_13') >= 0) {
+        const det = new BarcodeDetector({ formats: voulu });
+        lecteur = async function (c) { return (await det.detect(c)).map(function (x) { return x.rawValue; }).find(codeValide) || ''; };
+        return lecteur;
+      }
+    } catch (x) { /* lecteur intégré indisponible */ }
+  }
+  if (!window.ZXing) await new Promise(function (ok, ko) {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+    s.onload = ok;
+    s.onerror = function () { ko(new Error('Scanner impossible à charger')); };
+    document.head.appendChild(s);
+  });
+  const Z = window.ZXing, mr = new Z.MultiFormatReader();
+  lecteur = async function (c) {
+    try {
+      const r = mr.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(c)))).getText();
+      return codeValide(r) ? r : '';
+    } catch (x) { return ''; }
+  };
+  return lecteur;
+}
+/* Ne lit que la zone du cadre (un peu élargie), pour éviter un autre code dans l'image */
+function zoneCadre(v) {
+  const bv = v.getBoundingClientRect(), bc = document.getElementById('cadre').getBoundingClientRect();
+  const k = Math.max(bv.width / v.videoWidth, bv.height / v.videoHeight);
+  const dx = (v.videoWidth - bv.width / k) / 2, dy = (v.videoHeight - bv.height / k) / 2, m = 20;
+  const x = Math.max(0, dx + (bc.left - bv.left - m) / k), y = Math.max(0, dy + (bc.top - bv.top - m) / k);
+  const l = Math.min(v.videoWidth - x, (bc.width + 2 * m) / k), h = Math.min(v.videoHeight - y, (bc.height + 2 * m) / k);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(l)); c.height = Math.max(1, Math.round(h));
+  c.getContext('2d').drawImage(v, x, y, l, h, 0, 0, c.width, c.height);
+  return c;
+}
+async function ouvrirCamera() {
+  if (!navigator.mediaDevices) throw new Error('caméra non disponible');
+  const f = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  const p = f.getVideoTracks()[0];
+  try {
+    const cap = p.getCapabilities ? p.getCapabilities() : {};
+    if (cap.focusMode && cap.focusMode.indexOf('continuous') >= 0) await p.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    if (cap.torch) {
+      const b = document.getElementById('lampe');
+      let on = false;
+      b.hidden = false;
+      b.onclick = function () { on = !on; p.applyConstraints({ advanced: [{ torch: on }] }).catch(function () {}); };
+    }
+  } catch (x) { /* réglages facultatifs */ }
+  return f;
+}
+/* Attend un code lu deux fois de suite à l'identique */
+async function guetter(v, encore) {
+  const lire = await chargerLecteur();
+  let avant = '';
+  while (encore()) {
+    if (v.videoWidth) {
+      const code = await lire(zoneCadre(v));
+      if (!encore()) return '';
+      if (code && code === avant) return code;
+      avant = code;
+    }
+    await new Promise(function (ok) { setTimeout(ok, 120); });
+  }
+  return '';
+}
+
+function lien() { try { const l = localStorage.getItem('mes-medias-lien') || ''; return /^https:\/\/script\.google\.com\//.test(l) ? l : ''; } catch (e) { return ''; } }
+function stop() { tour++; if (flux) flux.getTracks().forEach(function (p) { p.stop(); }); flux = null; }
+function revenir(code) {
+  stop();
+  const l = lien();
+  if (!l) { location.replace('index.html'); return; }
+  const u = new URL(l), o = new URLSearchParams(location.search).get('onglet') || '';
+  u.searchParams.set('retour', '1');
+  if (/^(audio|visuel|livres)$/.test(o)) u.searchParams.set('onglet', o);
+  if (code) u.searchParams.set('code', code);
+  location.replace(u.href);
+}
+async function demarrer() {
+  const n = ++tour, v = $('video');
+  trouve = '';
+  $('oui').hidden = $('non').hidden = true;
+  $('cadre').className = '';
+  $('info').textContent = 'Placez le code-barres dans le cadre';
+  try {
+    if (!flux) {
+      const f = await ouvrirCamera();
+      if (n !== tour) { f.getTracks().forEach(function (p) { p.stop(); }); return; }
+      flux = f;
+      v.srcObject = f;
+    } else await v.play();
+    const code = await guetter(v, function () { return n === tour; });
+    if (!code) return;
+    trouve = code;
+    v.pause();
+    if (navigator.vibrate) navigator.vibrate(80);
+    $('cadre').className = 'ok';
+    $('info').innerHTML = 'Code détecté<b></b>';
+    $('info').querySelector('b').textContent = code;
+    $('oui').hidden = $('non').hidden = false;
+  } catch (x) {
+    if (n !== tour) return;
+    $('info').textContent = x.name === 'NotAllowedError' ? 'Caméra refusée. Autorisez-la dans les paramètres du site (icône à gauche de l\'adresse), puis réessayez.' : 'Caméra indisponible : ' + (x.message || x);
+    $('non').hidden = false;
+  }
+}
+$('oui').onclick = function () { if (trouve) revenir(trouve); };
+$('non').onclick = demarrer;
+$('annuler').onclick = function () { revenir(''); };
+addEventListener('pagehide', stop);
+if (!lien()) $('info').textContent = 'Le lien de l\'appli n\'est pas enregistré sur cet appareil : appuyez sur Annuler pour le coller.';
+else demarrer();
+</script>
+</body>
+</html>
